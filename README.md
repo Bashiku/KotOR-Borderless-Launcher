@@ -2,7 +2,7 @@
 
 A portable launcher for **Star Wars: Knights of the Old Republic** (2003) that runs the game in a true borderless fullscreen window at any resolution, with the widescreen fixes the game needs on modern monitors.
 
-KotOR only supports exclusive fullscreen (display-mode switch, slow alt-tab) or a small framed window. External tools that force a window borderless tend to fight with the game. This launcher fixes the problem from the inside: it starts the game suspended, loads a small DLL before any game code runs, and hooks the window and display-mode calls the game makes. swkotor.exe is never modified on disk.
+KotOR only supports exclusive fullscreen (display-mode switch, slow alt-tab) or a small framed window. External tools that force a window borderless tend to fight with the game. This launcher fixes the problem from the inside: it starts the game suspended, loads a small DLL before any game code runs, and hooks the window and display-mode calls the game makes. `swkotor.exe` is never modified on disk.
 
 ## Features
 
@@ -109,6 +109,12 @@ src/
 - **HUD looks like 800x600:** enable *Generate HUD + backgrounds*, keep `resources\` next to the launcher, and start the game from the launcher.
 - **Antivirus warning:** DLL injection is the same technique overlays and widescreen tools use; some antivirus products flag it generically.
 - Anything else: open `kotorfix.log` and include it in your issue.
+
+## Support
+
+This project is free and open source. If it saved you some hassle and helped get KotOR running smoothly on your setup, you can support my work with a coffee:
+
+[![Buy Me A Coffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-ffdd00?style=for-the-badge&logo=buy-me-a-coffee&logoColor=black)](https://buymeacoffee.com/bashiku)
 
 ## Credits
 
