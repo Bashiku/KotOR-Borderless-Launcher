@@ -116,7 +116,6 @@ src/
   user32.def
   kotor.ico            icon
   build.sh             build script
-nexus/                 promo images
 ```
 ## Support
 This launcher is free and open source. If it saved you some hassle and helped get KotOR running smoothly on your setup, you can support my work with a coffee: [https://buymeacoffee.com/bashiku](https://buymeacoffee.com/bashiku)
