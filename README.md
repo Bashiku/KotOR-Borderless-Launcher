@@ -1,12 +1,8 @@
-![KotOR Borderless Launcher](nexus/nexus_header_1920x480.png)
-
 # KotOR Borderless Launcher
 
 A portable launcher for **Star Wars: Knights of the Old Republic** (2003) that runs the game in a true borderless fullscreen window at any resolution, with the widescreen fixes the game needs on modern monitors.
 
 KotOR only supports exclusive fullscreen (display-mode switch, slow alt-tab) or a small framed window. External tools that force a window borderless tend to fight with the game. This mod fixes the problem from the inside: a small `dinput8.dll` proxy that the game loads by itself at startup, before any game code runs, hooks the window and display-mode calls the game makes. Nothing is injected and swkotor.exe is never modified on disk.
-
-![Launcher](nexus/nexus_main_1920x1080.png)
 
 ## Features
 
