@@ -8,8 +8,11 @@ using System.Drawing;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Windows.Forms;
+using Microsoft.Win32;
 
 namespace KotorLauncher
 {
@@ -93,10 +96,10 @@ namespace KotorLauncher
     {
         public string GamePath = "";
         public int Mode = 2;                 // 0 fullscreen, 1 windowed, 2 borderless
-        public int Width, Height, Monitor;
+        public int Width, Height, Monitor, Gpu; // Gpu: KotorLauncher.Gpu.Auto / PowerSaving / HighPerformance
         public bool EnableAllRes = true, MoviesFix = true, SubtitleFix = true, GenerateHud = true;
         public int MoviesWidth, MoviesHeight; // 0 = same as game
-        public bool ClipCursor, DpiAware = true, BlockGamma, CloseAfterLaunch = true, SkipIntro;
+        public bool ClipCursor, DpiAware = true, BlockGamma, CloseAfterLaunch = true, SkipIntro, NvidiaFix = true;
         public string HudGeneratedFor = "", Language = "auto";
 
         public static string IniPath { get { return Path.Combine(Program.BaseDir, "kotorfix.ini"); } }
@@ -107,6 +110,8 @@ namespace KotorLauncher
             s.GamePath = Ini.Get(f, "Launcher", "GamePath", "");
             s.CloseAfterLaunch = Ini.GetInt(f, "Launcher", "CloseAfterLaunch", 1) != 0;
             s.GenerateHud = Ini.GetInt(f, "Launcher", "GenerateHud", 1) != 0;
+            s.Gpu = Math.Max(0, Math.Min(2, Ini.GetInt(f, "Launcher", "Gpu", 0)));
+            s.NvidiaFix = Ini.GetInt(f, "Launcher", "NvidiaFix", 1) != 0;
             s.HudGeneratedFor = Ini.Get(f, "Launcher", "HudGeneratedFor", "");
             s.Language = Ini.Get(f, "Launcher", "Language", "auto");
             s.Mode = Ini.GetInt(f, "KotorFix", "Mode", 2);
@@ -133,6 +138,8 @@ namespace KotorLauncher
             Ini.Set(f, "Launcher", "GamePath", GamePath);
             Ini.Set(f, "Launcher", "CloseAfterLaunch", b(CloseAfterLaunch));
             Ini.Set(f, "Launcher", "GenerateHud", b(GenerateHud));
+            Ini.Set(f, "Launcher", "Gpu", Gpu.ToString());
+            Ini.Set(f, "Launcher", "NvidiaFix", b(NvidiaFix));
             Ini.Set(f, "Launcher", "HudGeneratedFor", HudGeneratedFor);
             Ini.Set(f, "Launcher", "Language", Language);
             Ini.Set(f, "KotorFix", "Mode", Mode.ToString());
@@ -167,7 +174,22 @@ namespace KotorLauncher
             string d = Program.BaseDir;
             for (int i = 0; i < 3 && d != null; i++, d = Path.GetDirectoryName(d))
                 if (IsGameDir(d)) return d;
-            return "";
+            try { return InstalledGameDirs().FirstOrDefault(IsGameDir) ?? ""; } catch { return ""; }
+        }
+
+        // Where the disc version's installer, Steam and GOG say the game is (32-bit registry view)
+        static IEnumerable<string> InstalledGameDirs()
+        {
+            const string HKLM = @"HKEY_LOCAL_MACHINE\SOFTWARE\";
+            yield return Registry.GetValue(HKLM + @"BioWare\SW\KOTOR", "Path", null) as string;
+            yield return Registry.GetValue(HKLM + @"GOG.com\Games\1207666283", "path", null) as string;
+            string steam = Registry.GetValue(HKLM + @"Valve\Steam", "InstallPath", null) as string;
+            if (string.IsNullOrEmpty(steam)) yield break;
+            yield return Path.Combine(steam, @"steamapps\common\swkotor");
+            string vdf = Path.Combine(steam, @"steamapps\libraryfolders.vdf"); // the other Steam library folders
+            if (!File.Exists(vdf)) yield break;
+            foreach (Match m in Regex.Matches(File.ReadAllText(vdf), "\"path\"\\s+\"([^\"]+)\""))
+                yield return Path.Combine(m.Groups[1].Value.Replace(@"\\", @"\"), @"steamapps\common\swkotor");
         }
 
         // Folder holding fws_kotor_gff.dll, mipc210x7.gui and template_*.jpg
@@ -192,8 +214,12 @@ namespace KotorLauncher
             if (w * 9 > h * 16 + 9) { bw = (int)Math.Round(h * 16.0 / 9.0); x = (w - bw) / 2; }
         }
 
-        public static string GenerateHud(string resDir, string outDir, int w, int h)
+        // fixRows: pictures whose width isn't a multiple of 4 (e.g. 1366) lose their colors, so they are made up to 3 pixels
+        // wider; the game centers them. Don't cut them back to the exact width: the game reads rows in steps of 4 bytes
+        // and would draw the picture slanted. Without fixRows the output is exactly what versions up to 1.2 wrote.
+        public static string GenerateHud(string resDir, string outDir, int w, int h, bool fixRows = true)
         {
+            int imgW = fixRows ? (w + 3) & ~3 : w;
             Directory.CreateDirectory(outDir);
             Native.SetDllDirectoryW(resDir);
             IntPtr mod = Native.LoadLibraryW(Path.Combine(resDir, "fws_kotor_gff.dll"));
@@ -212,7 +238,7 @@ namespace KotorLauncher
             try
             {
                 Marshal.Copy(p, 0, mem, p.Length);
-                Marshal.Copy(new[] { w, h }, 0, wh, 2);
+                Marshal.Copy(new[] { imgW, h }, 0, wh, 2);
                 gui(Path.Combine(resDir, HudGui), Path.Combine(outDir, HudGui), mem);
                 img(resDir.TrimEnd('\\'), outDir.TrimEnd('\\'), wh);
             }
@@ -220,17 +246,210 @@ namespace KotorLauncher
             return string.Format(L.T("HUD {0}x{1} (kutu {2},{3} {4}x{5}) üretildi -> {6}", "HUD {0}x{1} (box {2},{3} {4}x{5}) generated -> {6}"), w, h, hx, hy, hw, hh, outDir);
         }
 
-        public static int RemoveHud(string overrideDir)
+        /* ---- HUD file ownership ----
+           Other UI mods can ship files with the same names. Every file we write is recorded with its hash
+           in the game folder's kotorfix.ini ([HudFiles]); a file that doesn't match its record belongs to
+           someone else and is never overwritten or deleted. */
+
+        static IEnumerable<string> HudFiles()
         {
-            int n = 0;
-            var files = new List<string> { HudGui };
-            foreach (var a in HudArt) files.Add("800x600" + a + ".tga");
-            foreach (var f in files)
+            yield return HudGui;
+            foreach (var a in HudArt) yield return "800x600" + a + ".tga";
+            yield return Fade.FileName;
+        }
+
+        static string GameIni(string gameDir) { return Path.Combine(gameDir, "kotorfix.ini"); }
+
+        static string Hash(string path)
+        {
+            using (var sha = new SHA256CryptoServiceProvider()) using (var f = File.OpenRead(path))
+                return BitConverter.ToString(sha.ComputeHash(f)).Replace("-", "");
+        }
+
+        static bool IsOurHudFile(string gameDir, string name)
+        {
+            string rec = Ini.Get(GameIni(gameDir), "HudFiles", name, "");
+            return rec != "" && rec == Hash(Path.Combine(gameDir, "Override", name));
+        }
+
+        static string TempHudDir() { return Path.Combine(Path.GetTempPath(), "KotorLauncher_hud_" + Guid.NewGuid().ToString("N")); }
+
+        // Versions up to 1.2 kept no record. Regenerate what they would have written (the resolution is in the
+        // TGA header) and adopt the files that are identical.
+        static void AdoptOldHud(string gameDir)
+        {
+            string ini = GameIni(gameDir), ovr = Path.Combine(gameDir, "Override"), back = Path.Combine(ovr, "800x600back.tga");
+            if (HudFiles().Any(f => Ini.Get(ini, "HudFiles", f, "") != "")) return;
+            string res = FindResources();
+            if (res == null || !File.Exists(back)) return;
+            var h = new byte[18];
+            using (var f = File.OpenRead(back)) if (f.Read(h, 0, 18) != 18) return;
+            int w = BitConverter.ToUInt16(h, 12), ht = BitConverter.ToUInt16(h, 14);
+            if (w < 640 || ht < 480 || w > 16384 || ht > 16384) return;
+            string tmp = TempHudDir();
+            try
             {
-                string p = Path.Combine(overrideDir, f);
-                if (File.Exists(p)) { File.Delete(p); n++; }
+                GenerateHud(res, tmp, w, ht, false);
+                foreach (var f in HudFiles())
+                {
+                    string mine = Path.Combine(tmp, f), there = Path.Combine(ovr, f);
+                    if (!File.Exists(mine) || !File.Exists(there)) continue;
+                    string hash = Hash(there);
+                    if (hash == Hash(mine)) Ini.Set(ini, "HudFiles", f, hash);
+                }
+            }
+            finally { try { Directory.Delete(tmp, true); } catch { } }
+        }
+
+        // Deletes only the files this launcher generated; kept = same-named files of other mods left in place
+        public static int RemoveHud(string gameDir, out int kept)
+        {
+            int n = 0; kept = 0;
+            AdoptOldHud(gameDir);
+            foreach (var f in HudFiles())
+            {
+                string p = Path.Combine(gameDir, "Override", f);
+                if (File.Exists(p))
+                {
+                    if (!IsOurHudFile(gameDir, f)) { kept++; continue; }
+                    File.Delete(p); n++;
+                }
+                Ini.Set(GameIni(gameDir), "HudFiles", f, null);
             }
             return n;
+        }
+
+        // KMRP (KOTOR Modern Restoration Patch) picks and lays out the HUD itself while the game runs.
+        // Keep the list in step with other_ui_patch() in kotorfix.c.
+        public static bool HasOtherUiPatch(string gameDir)
+        {
+            return IsGameDir(gameDir) && new[] { @"patches\kmrp.dll", @"KMRP\kpm.manifest", "KMRP_KPM.manifest" }
+                .Any(f => File.Exists(Path.Combine(gameDir, f)));
+        }
+
+        // Returns whether the DLL should make the game load our HUD layout (mipc210x7.gui)
+        static bool PrepareHud(Settings s, string gameDir, Action<string> log)
+        {
+            if (!s.GenerateHud) return false;
+            if (HasOtherUiPatch(gameDir))
+            {
+                int kept, n = RemoveHud(gameDir, out kept);
+                s.HudGeneratedFor = "";
+                log(L.T("KOTOR Modern Restoration Patch bulundu: onun arayüzü kullanılıyor, HUD üretimi atlandı.", "KOTOR Modern Restoration Patch found: using its interface, HUD generation skipped.") +
+                    (n > 0 ? string.Format(L.T(" Önceden ürettiğimiz {0} dosya kaldırıldı.", " Removed {0} file(s) we generated earlier."), n) : ""));
+                return false;
+            }
+
+            string ovr = Path.Combine(gameDir, "Override"), gui = Path.Combine(ovr, HudGui), key = s.Width + "x" + s.Height;
+            string stamp = key + " r3"; // raise the number when the generated files change, so old ones are replaced
+            AdoptOldHud(gameDir);
+            if (HudFiles().Any(f => !File.Exists(Path.Combine(ovr, f))) || s.HudGeneratedFor != stamp)
+            {
+                string res = FindResources();
+                if (res == null) log(L.T("UYARI: HUD kaynakları (resources klasörü) bulunamadı, HUD üretimi atlandı.", "WARNING: HUD resources (resources folder) not found, HUD generation skipped."));
+                else
+                {
+                    string tmp = TempHudDir();
+                    try
+                    {
+                        GenerateHud(res, tmp, s.Width, s.Height);
+                        try { Fade.Generate(gameDir, tmp, s.Width, s.Height); }
+                        catch (Exception ex) { log(L.T("UYARI: ekran kararması düzeltilemedi: ", "WARNING: could not fix the screen fade: ") + ex.Message); }
+                        Directory.CreateDirectory(ovr);
+                        foreach (var f in HudFiles())
+                        {
+                            string src = Path.Combine(tmp, f), dst = Path.Combine(ovr, f);
+                            if (!File.Exists(src) || (File.Exists(dst) && !IsOurHudFile(gameDir, f))) continue;
+                            string hash = Hash(src);
+                            File.Copy(src, dst, true);
+                            Ini.Set(GameIni(gameDir), "HudFiles", f, hash);
+                        }
+                    }
+                    finally { try { Directory.Delete(tmp, true); } catch { } }
+                    s.HudGeneratedFor = stamp;
+                    log(string.Format(L.T("HUD {0} için üretildi.", "HUD generated for {0}."), key));
+                }
+            }
+            else log(L.T("HUD dosyaları zaten ", "HUD files already prepared for ") + key + L.T(" için hazır.", "."));
+
+            if (!File.Exists(gui)) return false;
+            if (IsOurHudFile(gameDir, HudGui)) return true;
+            log(L.T("Override klasöründeki mipc210x7.gui başka bir moda ait; dokunulmadı ve o modun HUD'u kullanılıyor.",
+                    "mipc210x7.gui in Override belongs to another mod; it was left alone and that mod's HUD is used."));
+            return false;
+        }
+
+        // Stores the chosen graphics card in Windows' per-app setting. "Automatic" puts back what was there before
+        // our change, and leaves a choice made in Windows itself alone. Never stops the game from launching.
+        public static void SyncGpu(Settings s, Action<string> log)
+        {
+            if (!IsGameDir(s.GamePath)) return;
+            string ini = GameIni(s.GamePath), exe = Path.GetFullPath(Path.Combine(s.GamePath, "swkotor.exe"));
+            int applied = Ini.GetInt(ini, "Launcher", "GpuApplied", 0); // 0 = we changed nothing
+            if (s.Gpu == Gpu.Auto && applied == 0) return;
+            try
+            {
+                int? cur = Gpu.Get(exe);
+                if (s.Gpu == Gpu.Auto)
+                {
+                    int old;
+                    if (cur == applied) Gpu.Set(exe, int.TryParse(Ini.Get(ini, "Launcher", "GpuPrevious", ""), out old) ? old : (int?)null);
+                    Ini.Set(ini, "Launcher", "GpuApplied", null); Ini.Set(ini, "Launcher", "GpuPrevious", null);
+                    log(L.T("Ekran kartı seçimi Windows'a bırakıldı.", "Graphics card choice left to Windows."));
+                    return;
+                }
+                if (cur != s.Gpu)
+                {
+                    Gpu.Set(exe, s.Gpu);
+                    if (applied == 0 || cur != applied) Ini.Set(ini, "Launcher", "GpuPrevious", cur == null ? "none" : cur.ToString());
+                    Ini.Set(ini, "Launcher", "GpuApplied", s.Gpu.ToString());
+                }
+                log(L.T("Ekran kartı: ", "Graphics card: ") + (Gpu.Name(s.Gpu) ?? (s.Gpu == Gpu.HighPerformance ? L.T("yüksek performans", "high performance") : L.T("güç tasarrufu", "power saving"))));
+            }
+            catch (Exception ex) { log(L.T("UYARI: ekran kartı seçilemedi: ", "WARNING: could not select the graphics card: ") + ex.Message); }
+        }
+
+        // Sets NVIDIA's "Vulkan/OpenGL present method" for the game while borderless mode and the option are on,
+        // and puts the earlier value back when either is turned off. Never stops the game from launching.
+        public static void SyncNvidia(Settings s, Action<string> log)
+        {
+            if (!IsGameDir(s.GamePath)) return;
+            bool want = s.NvidiaFix && s.Mode == 2;
+            string ini = GameIni(s.GamePath), exe = Path.Combine(s.GamePath, "swkotor.exe");
+            string prev = Ini.Get(ini, "Launcher", "NvidiaPrevious", ""); // "" = we changed nothing
+            if (!want && prev == "") return;
+            try
+            {
+                using (var nv = NvPresent.Open(exe))
+                {
+                    if (nv == null) return; // no NVIDIA driver
+                    bool isDefault; uint? cur = nv.Get(out isDefault);
+                    if (!want)
+                    {
+                        uint old;
+                        if (cur == NvPresent.PreferDxgi) nv.Set(uint.TryParse(prev, out old) ? old : (uint?)null);
+                        Ini.Set(ini, "Launcher", "NvidiaPrevious", null);
+                        log(L.T("NVIDIA: sunum yöntemi eski haline getirildi.", "NVIDIA: present method restored."));
+                        return;
+                    }
+                    if (cur == NvPresent.PreferDxgi) { log(L.T("NVIDIA: sunum yöntemi zaten DXGI.", "NVIDIA: present method is already DXGI.")); return; }
+                    if (cur == NvPresent.PreferNative && !isDefault)
+                    {
+                        log(L.T("NVIDIA: bu oyun için 'Prefer native' seçilmiş, değiştirilmedi. Borderless çalışmazsa NVIDIA Denetim Masası'nda 'Vulkan/OpenGL present method' ayarını 'Prefer layered on DXGI Swapchain' yapın.",
+                                "NVIDIA: 'Prefer native' was chosen for this game, left unchanged. If borderless doesn't work, set 'Vulkan/OpenGL present method' to 'Prefer layered on DXGI Swapchain' in NVIDIA Control Panel."));
+                        return;
+                    }
+                    nv.Set(NvPresent.PreferDxgi);
+                    Ini.Set(ini, "Launcher", "NvidiaPrevious", isDefault ? "default" : cur.ToString());
+                    log(L.T("NVIDIA: sunum yöntemi bu oyun için 'Prefer layered on DXGI Swapchain' yapıldı.", "NVIDIA: present method set to 'Prefer layered on DXGI Swapchain' for this game."));
+                }
+            }
+            catch (Exception ex)
+            {
+                log(L.T("UYARI: NVIDIA ayarı değiştirilemedi (", "WARNING: could not change the NVIDIA setting (") + ex.Message +
+                    L.T("). Elle: NVIDIA Denetim Masası > 3D ayarlarını yönet > Program Ayarları > swkotor.exe > Vulkan/OpenGL present method.",
+                        "). By hand: NVIDIA Control Panel > Manage 3D settings > Program Settings > swkotor.exe > Vulkan/OpenGL present method."));
+            }
         }
 
         public static void WriteGameIni(string gameDir, Settings s)
@@ -316,25 +535,17 @@ namespace KotorLauncher
             WriteGameIni(game, s);
             log(string.Format("swkotor.ini: {0}x{1}, FullScreen={2}", s.Width, s.Height, s.Mode == 0 ? 1 : 0));
 
-            string ovr = Path.Combine(game, "Override");
-            string key = s.Width + "x" + s.Height;
-            if (s.GenerateHud)
-            {
-                bool missing = !File.Exists(Path.Combine(ovr, HudGui)) || !File.Exists(Path.Combine(ovr, "800x600back.tga"));
-                if (missing || s.HudGeneratedFor != key)
-                {
-                    string res = FindResources();
-                    if (res == null) log(L.T("UYARI: HUD kaynakları (resources klasörü) bulunamadı, HUD üretimi atlandı.", "WARNING: HUD resources (resources folder) not found, HUD generation skipped."));
-                    else { log(GenerateHud(res, ovr, s.Width, s.Height)); s.HudGeneratedFor = key; s.Save(); }
-                }
-                else log(L.T("HUD dosyaları zaten ", "HUD files already prepared for ") + key + L.T(" için hazır.", "."));
-            }
+            bool hudFix = PrepareHud(s, game, log);
+            s.Save();
 
             // settings for the proxy live next to it, in the game folder
-            string gameIni = Path.Combine(game, "kotorfix.ini");
+            string gameIni = GameIni(game);
             if (!string.Equals(Path.GetFullPath(gameIni), Path.GetFullPath(Settings.IniPath), StringComparison.OrdinalIgnoreCase))
                 s.SaveTo(gameIni);
+            Ini.Set(gameIni, "KotorFix", "HudFix", hudFix ? "1" : "0");
             InstallProxy(game, log);
+            SyncGpu(s, log);
+            SyncNvidia(s, log);
 
             if (IsSteamExe(game))
             {

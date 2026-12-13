@@ -222,7 +222,7 @@ namespace KotorLauncher
             bool sel = (e.State & DrawItemState.Selected) != 0;
             using (var b = new SolidBrush(sel ? Color.FromArgb(30, 80, 140) : Theme.Field)) e.Graphics.FillRectangle(b, e.Bounds);
             TextRenderer.DrawText(e.Graphics, Items[e.Index].ToString(), Font, new Rectangle(e.Bounds.X + 6, e.Bounds.Y, e.Bounds.Width - 6, e.Bounds.Height),
-                Theme.Text, TextFormatFlags.VerticalCenter | TextFormatFlags.Left);
+                Theme.Text, TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.EndEllipsis);
         }
     }
 
@@ -233,9 +233,9 @@ namespace KotorLauncher
         Settings s;
         Image logo, bgArt;
         Segmented segMode;
-        DarkCombo cbRes, cbMon;
-        FieldBox fbW, fbH, fbMW, fbMH;
-        Toggle tAllRes, tMovies, tSubs, tHud, tIntro, tClip, tDpi, tGamma, tClose;
+        DarkCombo cbRes, cbMon, cbGpu;
+        FieldBox fbW, fbH, fbMW, fbMH, fbPath;
+        Toggle tAllRes, tMovies, tSubs, tHud, tIntro, tClip, tDpi, tGamma, tClose, tNv;
         FancyButton bPlay;
         Label lblStatus, lblModeHint;
         TextBox tbLog;
@@ -260,7 +260,7 @@ namespace KotorLauncher
             AutoScaleMode = AutoScaleMode.None; DoubleBuffered = true;
             ClientSize = new Size(Theme.S(900), Theme.S(640));
             baseHeight = ClientSize.Height;
-            try { Icon = Icon.ExtractAssociatedIcon(Path.Combine(s.GamePath, "swkotor.exe")); } catch { }
+            try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
             BuildUi();
             KeyPreview = true;
             KeyDown += (o, e) => { if (e.KeyCode == Keys.Enter && !(ActiveControl is TextBox)) DoLaunch(); if (e.KeyCode == Keys.Escape) Close(); };
@@ -381,26 +381,32 @@ namespace KotorLauncher
             segMode.Changed += (o, e) => UpdateModeHint();
             UpdateModeHint();
 
-            cDisp.Controls.Add(Lbl(L.T("Çözünürlük", "Resolution"), S(16), S(110)));
-            fbW = new FieldBox(s.Width.ToString(), S(70)) { Location = new Point(S(16), S(132)) };
-            fbH = new FieldBox(s.Height.ToString(), S(70)) { Location = new Point(S(110), S(132)) };
-            cDisp.Controls.Add(fbW); cDisp.Controls.Add(Lbl("×", S(91), S(136), Theme.Muted, 10f)); cDisp.Controls.Add(fbH);
-            cbRes = new DarkCombo(colW - S(212)) { Location = new Point(S(196), S(133)) };
+            cDisp.Controls.Add(Lbl(L.T("Çözünürlük", "Resolution"), S(16), S(100)));
+            fbW = new FieldBox(s.Width.ToString(), S(70)) { Location = new Point(S(16), S(120)) };
+            fbH = new FieldBox(s.Height.ToString(), S(70)) { Location = new Point(S(110), S(120)) };
+            cDisp.Controls.Add(fbW); cDisp.Controls.Add(Lbl("×", S(91), S(124), Theme.Muted, 10f)); cDisp.Controls.Add(fbH);
+            cbRes = new DarkCombo(colW - S(212)) { Location = new Point(S(196), S(121)) };
             cbRes.Items.Add(L.T("Listeden seç…", "Pick from list…")); FillResolutions(); cbRes.SelectedIndex = 0;
             cbRes.SelectedIndexChanged += (o, e) => { if (cbRes.SelectedIndex <= 0) return; var p = ((string)cbRes.SelectedItem).Split('x'); fbW.Box.Text = p[0]; fbH.Box.Text = p[1]; };
             cDisp.Controls.Add(cbRes);
 
-            cDisp.Controls.Add(Lbl(L.T("Monitör", "Monitor"), S(16), S(176)));
-            cbMon = new DarkCombo(S(220)) { Location = new Point(S(16), S(198)) };
+            cDisp.Controls.Add(Lbl(L.T("Monitör", "Monitor"), S(16), S(156)));
+            cbMon = new DarkCombo(S(220)) { Location = new Point(S(16), S(176)) };
             cbMon.Items.Add(L.T("Birincil monitör", "Primary monitor"));
             var scr = Screen.AllScreens;
             for (int i = 0; i < scr.Length; i++)
                 cbMon.Items.Add(string.Format(L.T("Monitör {0}  ({1}×{2}){3}", "Monitor {0}  ({1}×{2}){3}"), i + 1, scr[i].Bounds.Width, scr[i].Bounds.Height, scr[i].Primary ? "  ★" : ""));
             cbMon.SelectedIndex = s.Monitor >= 0 && s.Monitor < cbMon.Items.Count ? s.Monitor : 0;
             cDisp.Controls.Add(cbMon);
-            var bDesk = new FancyButton(L.T("Monitöre eşitle", "Match monitor"), false) { Location = new Point(S(246), S(197)), Size = new Size(colW - S(262), S(32)) };
+            var bDesk = new FancyButton(L.T("Monitöre eşitle", "Match monitor"), false) { Location = new Point(S(246), S(175)), Size = new Size(colW - S(262), S(32)) };
             bDesk.Click += (o, e) => { var b = MonitorBounds(); fbW.Box.Text = b.Width.ToString(); fbH.Box.Text = b.Height.ToString(); };
             cDisp.Controls.Add(bDesk);
+
+            cDisp.Controls.Add(Lbl(L.T("Ekran kartı", "Graphics card"), S(16), S(222)));
+            cbGpu = new DarkCombo(colW - S(122)) { Location = new Point(S(106), S(217)) };
+            FillGpus(); cDisp.Controls.Add(cbGpu);
+            // back to automatic: undo the Windows setting right away, so it can be undone without starting the game
+            cbGpu.SelectedIndexChanged += (o, e) => { s.Gpu = cbGpu.SelectedIndex; if (s.Gpu == Gpu.Auto) Core.SyncGpu(s, Log); };
 
             /* ---- FIXES card ---- */
             int rx = left + colW + gap;
@@ -416,6 +422,7 @@ namespace KotorLauncher
             tHud = new Toggle(L.T("HUD + arka planları üret", "Generate HUD + backgrounds"), L.T("Override klasörüne, çözünürlük değişince", "Into Override, when resolution changes"), s.GenerateHud) { Location = new Point(S(16), ty), Width = S(290) }; cFix.Controls.Add(tHud);
             var lnkDel = new LinkLabel { Text = L.T("Sil", "Delete"), AutoSize = true, Location = new Point(colW - S(44), ty + S(4)), LinkColor = Theme.Holo, ActiveLinkColor = Color.White, BackColor = Color.Transparent, Font = Theme.F(9f), LinkBehavior = LinkBehavior.HoverUnderline };
             lnkDel.Click += (o, e) => RemoveHud(); cFix.Controls.Add(lnkDel);
+            UpdateHudHint();
 
             /* ---- EXTRAS card ---- */
             int y2 = top + S(262) + gap;
@@ -423,7 +430,10 @@ namespace KotorLauncher
             Controls.Add(cExt);
             int third = (colW * 2 + gap - S(32)) / 3;
             tIntro = new Toggle(L.T("İntroları atla", "Skip intro videos"), L.T("LucasArts / BioWare / yasal uyarı videoları", "LucasArts / BioWare / legal logo videos"), s.SkipIntro) { Location = new Point(S(16), S(36)), Width = third - S(8) }; cExt.Controls.Add(tIntro);
-            tClip = new Toggle(L.T("Fareyi pencereye kilitle", "Lock mouse to window"), L.T("Çoklu monitörde fare kaçmasın", "Keeps the cursor in on multi-monitor setups"), s.ClipCursor) { Location = new Point(S(16) + third, S(36)), Width = third * 2 - S(8) }; cExt.Controls.Add(tClip);
+            tClip = new Toggle(L.T("Fareyi pencereye kilitle", "Lock mouse to window"), L.T("Çoklu monitörde fare kaçmasın", "For multi-monitor setups"), s.ClipCursor) { Location = new Point(S(16) + third, S(36)), Width = third - S(8) }; cExt.Controls.Add(tClip);
+            tNv = new Toggle(L.T("NVIDIA borderless düzeltmesi", "NVIDIA borderless fix"), L.T("OpenGL sunumu: DXGI (otomatik ayarlanır)", "OpenGL present method: DXGI"), s.NvidiaFix) { Location = new Point(S(16) + third * 2, S(36)), Width = third - S(8) }; cExt.Controls.Add(tNv);
+            // turning it off undoes the driver setting right away, so it can be undone without starting the game
+            tNv.Changed += (o, e) => { s.NvidiaFix = tNv.Checked; if (!tNv.Checked) Core.SyncNvidia(s, Log); };
             tDpi = new Toggle(L.T("DPI ölçeklemesini kapat", "Disable DPI scaling"), null, s.DpiAware) { Location = new Point(S(16), S(82)), Width = third - S(8) }; cExt.Controls.Add(tDpi);
             tGamma = new Toggle(L.T("Gamma'yı engelle", "Block gamma changes"), null, s.BlockGamma) { Location = new Point(S(16) + third, S(82)), Width = third - S(8) }; cExt.Controls.Add(tGamma);
             tClose = new Toggle(L.T("Başlayınca launcher'ı kapat", "Close launcher on start"), null, s.CloseAfterLaunch) { Location = new Point(S(16) + third * 2, S(82)), Width = third - S(8) }; cExt.Controls.Add(tClose);
@@ -434,20 +444,25 @@ namespace KotorLauncher
             bPlay.Click += (o, e) => DoLaunch(); Controls.Add(bPlay);
             var bShort = new FancyButton(L.T("Masaüstü kısayolu", "Desktop shortcut"), false) { Location = new Point(bPlay.Left - S(152), by + S(9)), Size = new Size(S(140), S(32)) };
             bShort.Click += (o, e) => MakeShortcut(); Controls.Add(bShort);
-            var bFolder = new FancyButton(L.T("Oyun klasörü…", "Game folder…"), false) { Location = new Point(bShort.Left - S(132), by + S(9)), Size = new Size(S(120), S(32)) };
+            var bFolder = new FancyButton(L.T("Oyunu seç…", "Select game…"), false) { Location = new Point(bShort.Left - S(132), by + S(9)), Size = new Size(S(120), S(32)) };
             bFolder.Click += (o, e) => Browse(); Controls.Add(bFolder);
 
-            lblStatus = new Label { AutoSize = false, Location = new Point(left, by + S(4)), Size = new Size(bFolder.Left - left - S(12), S(22)), ForeColor = Theme.Muted, BackColor = Color.Transparent, Font = Theme.F(9f), AutoEllipsis = true };
+            fbPath = new FieldBox("", bFolder.Left - left - S(8)) { Location = new Point(left, by + S(10)), TabStop = false };
+            fbPath.Box.ReadOnly = true; fbPath.Box.TabStop = false; fbPath.Box.TextAlign = HorizontalAlignment.Left; fbPath.Box.Font = Theme.F(9f); fbPath.Box.Cursor = Cursors.Hand;
+            fbPath.Box.Click += (o, e) => Browse(); Controls.Add(fbPath);
+            ShowGamePath();
+
+            lblStatus = new Label { AutoSize = false, Location = new Point(left + S(84), by + S(46)), Size = new Size(bPlay.Left - left - S(96), S(20)), ForeColor = Theme.Muted, BackColor = Color.Transparent, Font = Theme.F(9f), AutoEllipsis = true };
             Controls.Add(lblStatus);
-            var lnkLog = new LinkLabel { Text = L.T("Ayrıntılar ▾", "Details ▾"), AutoSize = true, Location = new Point(left, by + S(26)), LinkColor = Theme.HoloDim, ActiveLinkColor = Theme.Holo, BackColor = Color.Transparent, Font = Theme.F(8.5f), LinkBehavior = LinkBehavior.HoverUnderline };
+            var lnkLog = new LinkLabel { Text = L.T("Ayrıntılar ▾", "Details ▾"), AutoSize = true, Location = new Point(left, by + S(46)), LinkColor = Theme.HoloDim, ActiveLinkColor = Theme.Holo, BackColor = Color.Transparent, Font = Theme.F(8.5f), LinkBehavior = LinkBehavior.HoverUnderline };
             lnkLog.Click += (o, e) => ToggleLog(lnkLog); Controls.Add(lnkLog);
 
             logPanel = new Panel { Location = new Point(left, ClientSize.Height), Size = new Size(ClientSize.Width - left * 2, S(120)), BackColor = Theme.Field, Visible = false };
             tbLog = new TextBox { Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical, Dock = DockStyle.Fill, BackColor = Theme.Field, ForeColor = Theme.Muted, BorderStyle = BorderStyle.None, Font = new Font("Consolas", 8.5f) };
             logPanel.Padding = new Padding(S(8)); logPanel.Controls.Add(tbLog); Controls.Add(logPanel);
 
-            if (!Core.IsGameDir(s.GamePath)) Log(L.T("Oyun klasörünü seçin (swkotor.exe içeren klasör) → 'Oyun klasörü…'", "Select the game folder (containing swkotor.exe) → 'Game folder…'"));
-            else Log(L.T("Hazır  •  ", "Ready  •  ") + s.GamePath);
+            if (!Core.IsGameDir(s.GamePath)) Log(L.T("Oyun bulunamadı: 'Oyunu seç…' ile swkotor.exe dosyasını seçin.", "Game not found: click 'Select game…' and pick swkotor.exe."));
+            else Log(L.T("Hazır", "Ready"));
             if (Core.FindResources() == null) Log(L.T("Not: HUD kaynakları bulunamadı ('resources' klasörü launcher'ın yanında olmalı).", "Note: HUD resources not found (the 'resources' folder must sit next to the launcher)."));
         }
 
@@ -475,6 +490,13 @@ namespace KotorLauncher
             Invalidate();
         }
 
+        void UpdateHudHint()
+        {
+            tHud.Hint = Core.HasOtherUiPatch(s.GamePath) ? L.T("KMRP bulundu: onun arayüzü kullanılır", "KMRP found: its own interface is used")
+                                                         : L.T("Override klasörüne, çözünürlük değişince", "Into Override, when resolution changes");
+            tHud.Invalidate();
+        }
+
         void UpdateModeHint()
         {
             string[] h = { L.T("Orijinal tam ekran: ekran modu değişir, alt-tab yavaş.", "Original fullscreen: changes display mode, slow alt-tab."),
@@ -498,6 +520,17 @@ namespace KotorLauncher
             return i > 0 && i <= Screen.AllScreens.Length ? Screen.AllScreens[i - 1].Bounds : Screen.PrimaryScreen.Bounds;
         }
 
+        // Item index = Gpu preference value
+        void FillGpus()
+        {
+            string fast = Gpu.Name(Gpu.HighPerformance), saving = Gpu.Name(Gpu.PowerSaving);
+            cbGpu.Items.Add(L.T("Otomatik (Windows seçer)", "Automatic (Windows decides)"));
+            if (fast != null && fast == saving) { cbGpu.Items[0] = fast; cbGpu.SelectedIndex = 0; cbGpu.Enabled = false; return; } // only one card
+            cbGpu.Items.Add(saving ?? L.T("Güç tasarrufu (dahili)", "Power saving (integrated)"));
+            cbGpu.Items.Add(fast ?? L.T("Yüksek performans (harici)", "High performance (dedicated)"));
+            cbGpu.SelectedIndex = s.Gpu;
+        }
+
         void FillResolutions()
         {
             var seen = new HashSet<string>(); var list = new List<Size>();
@@ -518,10 +551,10 @@ namespace KotorLauncher
             if (a != "" || b != "")
                 if (!int.TryParse(a, out mw) || !int.TryParse(b, out mh) || mw < 320 || mh < 200)
                 { Warn(L.T("Film çözünürlüğü geçersiz (boş = oyun çözünürlüğü).", "Invalid movie resolution (empty = game resolution).")); return false; }
-            s.Mode = segMode.Selected; s.Monitor = cbMon.SelectedIndex;
+            s.Mode = segMode.Selected; s.Monitor = cbMon.SelectedIndex; s.Gpu = cbGpu.SelectedIndex;
             s.Width = w; s.Height = h; s.MoviesWidth = mw; s.MoviesHeight = mh;
             s.EnableAllRes = tAllRes.Checked; s.MoviesFix = tMovies.Checked; s.SubtitleFix = tSubs.Checked; s.GenerateHud = tHud.Checked;
-            s.SkipIntro = tIntro.Checked; s.ClipCursor = tClip.Checked; s.DpiAware = tDpi.Checked; s.BlockGamma = tGamma.Checked; s.CloseAfterLaunch = tClose.Checked;
+            s.SkipIntro = tIntro.Checked; s.ClipCursor = tClip.Checked; s.DpiAware = tDpi.Checked; s.BlockGamma = tGamma.Checked; s.CloseAfterLaunch = tClose.Checked; s.NvidiaFix = tNv.Checked;
             return true;
         }
 
@@ -536,6 +569,7 @@ namespace KotorLauncher
         void DoLaunch()
         {
             if (!bPlay.Enabled || !Collect()) return;
+            if (!Core.IsGameDir(s.GamePath) && !Browse()) return;
             if (s.Mode == 2)
             {
                 var b = MonitorBounds();
@@ -569,22 +603,35 @@ namespace KotorLauncher
         void RemoveHud()
         {
             if (!Core.IsGameDir(s.GamePath)) return;
-            if (MessageBox.Show(this, L.T("Override klasöründeki üretilmiş HUD/arka plan dosyaları (mipc210x7.gui, 800x600*.tga) silinsin mi?", "Delete the generated HUD/background files (mipc210x7.gui, 800x600*.tga) from the Override folder?"),
+            if (MessageBox.Show(this, L.T("Override klasöründeki üretilmiş HUD/arka plan dosyaları (mipc210x7.gui, fade.gui, 800x600*.tga) silinsin mi?", "Delete the generated HUD/background files (mipc210x7.gui, fade.gui, 800x600*.tga) from the Override folder?"),
                     "KotOR Launcher", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
-            int n = Core.RemoveHud(Path.Combine(s.GamePath, "Override"));
+            int kept, n = Core.RemoveHud(s.GamePath, out kept);
             s.HudGeneratedFor = ""; Ini.Set(Settings.IniPath, "Launcher", "HudGeneratedFor", "");
-            Log(n + L.T(" HUD dosyası silindi.", " HUD file(s) deleted."));
+            Log(n + L.T(" HUD dosyası silindi.", " HUD file(s) deleted.") + (kept > 0 ? string.Format(L.T(" Başka moda ait {0} dosya bırakıldı.", " {0} file(s) of other mods kept."), kept) : ""));
         }
 
-        void Browse()
+        void ShowGamePath()
         {
-            using (var d = new FolderBrowserDialog { Description = L.T("swkotor.exe içeren klasörü seçin", "Select the folder containing swkotor.exe"), SelectedPath = s.GamePath })
-                if (d.ShowDialog(this) == DialogResult.OK)
-                {
-                    if (!Core.IsGameDir(d.SelectedPath)) { Warn(L.T("Bu klasörde swkotor.exe yok.", "There is no swkotor.exe in this folder.")); return; }
-                    s.GamePath = d.SelectedPath; Log(L.T("Oyun klasörü: ", "Game folder: ") + s.GamePath);
-                    if (logo == null) { LoadArt(); Invalidate(); }
-                }
+            bool ok = Core.IsGameDir(s.GamePath);
+            fbPath.Box.Text = ok ? Path.Combine(s.GamePath, "swkotor.exe") : L.T("Oyun seçilmedi (swkotor.exe)", "No game selected (swkotor.exe)");
+            fbPath.Box.ForeColor = ok ? Theme.Text : Theme.Muted;
+        }
+
+        // Lets the user pick swkotor.exe; returns whether a game is selected now
+        bool Browse()
+        {
+            using (var d = new OpenFileDialog { Title = L.T("Oyunu seçin (swkotor.exe)", "Select the game (swkotor.exe)"), Filter = "swkotor.exe|swkotor.exe", CheckFileExists = true })
+            {
+                if (Core.IsGameDir(s.GamePath)) d.InitialDirectory = s.GamePath;
+                if (d.ShowDialog(this) != DialogResult.OK) return false;
+                string dir = Path.GetDirectoryName(d.FileName);
+                if (!Core.IsGameDir(dir)) { Warn(L.T("Lütfen swkotor.exe dosyasını seçin.", "Please select swkotor.exe.")); return false; }
+                s.GamePath = dir;
+            }
+            try { Ini.Set(Settings.IniPath, "Launcher", "GamePath", s.GamePath); } catch { }
+            ShowGamePath(); UpdateHudHint(); Log(L.T("Oyun seçildi: ", "Game selected: ") + s.GamePath);
+            if (logo == null) { LoadArt(); Invalidate(); }
+            return true;
         }
 
         void MakeShortcut()

@@ -17,5 +17,5 @@ echo "built ../dinput8.dll"
 CSC=/c/Windows/Microsoft.NET/Framework/v4.0.30319/csc.exe
 "$CSC" -nologo -platform:x86 -target:winexe -optimize+ -out:../KotorLauncher.exe \
   -r:System.Windows.Forms.dll -r:System.Drawing.dll -r:Microsoft.CSharp.dll -r:System.Core.dll \
-  -win32icon:kotor.ico -win32manifest:launcher.manifest AssemblyInfo.cs Core.cs Ui.cs
+  -win32icon:kotor.ico -win32manifest:launcher.manifest AssemblyInfo.cs Core.cs Fade.cs Gpu.cs Nvidia.cs Ui.cs
 echo "built ../KotorLauncher.exe"

@@ -86,6 +86,21 @@ static const WCHAR *p_ini(void)
     return ini;
 }
 
+/* KMRP (KOTOR Modern Restoration Patch) selects and lays out the HUD itself, so our HUD patch has to stay
+   out of its way. Checked here too: the game may be started without the launcher after KMRP was installed.
+   Keep the list in step with Core.HasOtherUiPatch() in Core.cs. */
+static BOOL other_ui_patch(void)
+{
+    static const WCHAR *const files[] = { L"patches\\kmrp.dll", L"KMRP\\kpm.manifest", L"KMRP_KPM.manifest" };
+    WCHAR p[MAX_PATH + 32];
+    int i;
+    for (i = 0; i < 3; i++) {
+        build_path(p, files[i]);
+        if (GetFileAttributesW(p) != INVALID_FILE_ATTRIBUTES) return TRUE;
+    }
+    return FALSE;
+}
+
 static void load_config(void)
 {
     WCHAR ini[MAX_PATH];
@@ -105,7 +120,9 @@ static void load_config(void)
     cfg.blockGamma   = RD(L"BlockGamma", 0);
     cfg.monitor      = RD(L"Monitor", 0);
     cfg.skipIntro    = RD(L"SkipIntro", 0);
-    cfg.hudFix       = GetPrivateProfileIntW(L"Launcher", L"GenerateHud", 1, ini);
+    /* HudFix: written by the launcher (0 = another mod's HUD is in use); older ini files only have GenerateHud */
+    cfg.hudFix       = RD(L"HudFix", GetPrivateProfileIntW(L"Launcher", L"GenerateHud", 1, ini));
+    if (cfg.hudFix && other_ui_patch()) { cfg.hudFix = 0; logf("KOTOR Modern Restoration Patch found -> HUD patch off"); }
 #undef RD
     if (cfg.width  <= 0) cfg.width  = GetSystemMetrics(SM_CXSCREEN);
     if (cfg.height <= 0) cfg.height = GetSystemMetrics(SM_CYSCREEN);
@@ -259,6 +276,23 @@ static void ensure_dpi_aware(void)
         }
     }
     logf("DPI: SetProcessDPIAware (system) -> %d", SetProcessDPIAware());
+}
+
+/* Log the graphics card the game really renders on, and whether the driver presents through DXGI. Done once,
+   a few frames in: by then the context is current on this thread and the driver has loaded what it needs. */
+typedef BOOL (WINAPI *pSwapBuffers)(HDC);
+static pSwapBuffers oSwapBuffers;
+static BOOL WINAPI hkSwapBuffers(HDC dc)
+{
+    static int frames;
+    if (frames < 30 && ++frames == 30) {
+        typedef const char *(WINAPI *pGetString)(unsigned);
+        pGetString str = (pGetString)GetProcAddress(GetModuleHandleA("opengl32.dll"), "glGetString");
+        const char *r = str ? str(0x1F01) : NULL;   /* GL_RENDERER */
+        logf("OpenGL renderer: %.200s | d3d11 loaded: %d, dxgi loaded: %d", r ? r : "unknown",
+             GetModuleHandleA("d3d11.dll") != NULL, GetModuleHandleA("dxgi.dll") != NULL);
+    }
+    return oSwapBuffers(dc);
 }
 
 static HWND WINAPI hkCreateWindowExA(DWORD ex, LPCSTR cls, LPCSTR name, DWORD style, int x, int y,
@@ -499,6 +533,8 @@ static void install_hooks(HMODULE exe)
     HOOK("gdi32.dll",  SetDeviceGammaRamp);
     HOOK("user32.dll", ShowWindow);
     HOOK("user32.dll", EnableWindow);
+    /* diagnostics only, so just the game's own import; without it the renderer line is simply missing */
+    if (!hook_iat(exe, "gdi32.dll", "SwapBuffers", (void *)hkSwapBuffers, (void **)&oSwapBuffers)) logf("hook SwapBuffers: not found");
     if (g_patchPending) {
         /* deferred-patch triggers via the exe IAT (kernel32 exports are forwarders, not hot-patchable) */
         TRIGGER(GetVersionExA);
@@ -565,9 +601,40 @@ static void write_float(float *where, float v)
     }
 }
 
+/* Is w*h (32 bit, 60 Hz or more) in the display driver's mode list? The game refuses to start at any other size. */
+static BOOL mode_listed(int w, int h)
+{
+    DEVMODEA dm;
+    int i;
+    memset(&dm, 0, sizeof(dm));
+    dm.dmSize = sizeof(dm);
+    for (i = 0; EnumDisplaySettingsA(NULL, i, &dm); i++)
+        if ((int)dm.dmPelsWidth == w && (int)dm.dmPelsHeight == h && dm.dmBitsPerPel == 32
+            && (dm.dmDisplayFrequency >= 60 || dm.dmDisplayFrequency <= 1)) return TRUE;
+    return FALSE;
+}
+
 static void apply_patches(HMODULE exe)
 {
     BYTE *a;
+
+    /* Game bug: for width 1280 the tooltip window has a layout for heights 960 and 1024 only. With any other height
+       (1280x720, 1280x800, ...) no .gui is loaded and the game crashes on the missing data. Use the 1280x1024 one:
+       cmp eax,0x400 ; jne skip  ->  nop the jne */
+    a = sigscan(exe, "3DC003000075??68????????8D4C2410E8????????8D54240C52EB??3D000400007559");
+    if (a) {
+        static const BYTE code[] = { 0x90, 0x90 };
+        logf("Tooltip 1280xN crash fix @ %08X: %s", (DWORD)(a + 33), patch(a + 33, code, 2) ? "ok" : "FAILED");
+    } else logf("Tooltip 1280xN crash fix: signature NOT found");
+
+    if (!cfg.hudFix && !other_ui_patch()) {
+        /* Same gap in the game's own HUD layout picker (not reached when the HUD patch below is on) */
+        a = sigscan(exe, "2DC0030000741A83E8407544");
+        if (a) {
+            static const BYTE code[] = { 0x90, 0x90 };
+            logf("HUD 1280xN crash fix @ %08X: %s", (DWORD)(a + 10), patch(a + 10, code, 2) ? "ok" : "FAILED");
+        } else logf("HUD 1280xN crash fix: signature NOT found");
+    }
 
     if (cfg.skipIntro) {
         /* PlayIntroMovies(): if (this->moviesDone == 0) { queue leclogo, biologo, legal; play }
@@ -591,9 +658,25 @@ static void apply_patches(HMODULE exe)
     }
 
     if (cfg.enableAllRes) {
-        /* bool IsSupportedResolution(w,h)  ->  mov eax,1 ; ret 8 */
+        /* bool IsSupportedResolution(w,h) has two callers: the in-game resolution list, and startup, which falls
+           back to 800x600 when the size in swkotor.ini is refused. HUD, backgrounds and movies are made for the
+           launcher's resolution, so accept only that one and make it the startup fallback too. If that is not
+           possible, accept everything:  mov eax,1 ; ret 8 */
+        BYTE *f = sigscan(exe, "85C0750CC70720030000C70258020000");
         a = sigscan(exe, "908B44????3D2003??0075");
-        if (a) {
+        if (a && f && mode_listed(cfg.width, cfg.height)) {
+            /* mov eax,[esp+4] ; cmp eax,W ; jne no ; cmp dword [esp+8],H ; jne no ; mov eax,1 ; ret 8 ; no: xor eax,eax ; ret 8 */
+            BYTE code[] = { 0x8B, 0x44, 0x24, 0x04, 0x3D, 0, 0, 0, 0, 0x75, 0x12,
+                            0x81, 0x7C, 0x24, 0x08, 0, 0, 0, 0, 0x75, 0x08,
+                            0xB8, 0x01, 0x00, 0x00, 0x00, 0xC2, 0x08, 0x00,
+                            0x33, 0xC0, 0xC2, 0x08, 0x00 };
+            int ok;
+            memcpy(code + 5, &cfg.width, 4);
+            memcpy(code + 15, &cfg.height, 4);
+            a += 1;
+            ok = patch(f + 6, &cfg.width, 4) && patch(f + 12, &cfg.height, 4) && patch(a, code, sizeof(code));
+            logf("Resolution @ %08X -> only %dx%d: %s", (DWORD)a, cfg.width, cfg.height, ok ? "ok" : "FAILED");
+        } else if (a) {
             static const BYTE code[] = { 0xB8, 0x01, 0x00, 0x00, 0x00, 0xC2, 0x08, 0x00 };
             a += 1;
             logf("EnableAllResolutions @ %08X: %s", (DWORD)a, patch(a, code, sizeof(code)) ? "ok" : "FAILED");

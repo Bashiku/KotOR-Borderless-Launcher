@@ -4,6 +4,7 @@ ClientToScreen@8
 ClipCursor@4
 EnableWindow@8
 EnumDisplayMonitors@16
+EnumDisplaySettingsA@12
 GetClassNameA@12
 GetClientRect@8
 GetForegroundWindow@0
