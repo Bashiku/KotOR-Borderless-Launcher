@@ -8,8 +8,6 @@ A portable launcher for **Star Wars: Knights of the Old Republic** (2003) that r
 
 KotOR only supports exclusive fullscreen (display-mode switch, slow alt-tab) or a small framed window. External tools that force a window borderless tend to fight with the game. This mod fixes the problem from the inside: a small `dinput8.dll` proxy that the game loads by itself at startup, before any game code runs, hooks the window and display-mode calls the game makes. Nothing is injected and swkotor.exe is never modified on disk.
 
-> **Release metrics note:** GitHub provides cumulative asset `download_count` values via its [Releases API](https://api.github.com/repos/Bashiku/KotOR-Borderless-Launcher/releases) and the badges above. There is no built-in daily chart or country breakdown; **Insights → Traffic** only tracks repository views and clones, not release downloads.
-
 ## Features
 
 **Borderless window**
