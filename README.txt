@@ -1,13 +1,5 @@
 # KotOR Borderless Launcher
 
-[![Total Downloads](https://img.shields.io/github/downloads/Bashiku/KotOR-Borderless-Launcher/total?style=for-the-badge&logo=github&color=2ea44f)](https://github.com/Bashiku/KotOR-Borderless-Launcher/releases)
-[![Latest Release](https://img.shields.io/github/v/release/Bashiku/KotOR-Borderless-Launcher?style=for-the-badge&logo=github&color=0969da)](https://github.com/Bashiku/KotOR-Borderless-Launcher/releases/latest)
-[![Latest Downloads](https://img.shields.io/github/downloads/Bashiku/KotOR-Borderless-Launcher/latest/total?style=for-the-badge&color=1f6feb)](https://github.com/Bashiku/KotOR-Borderless-Launcher/releases/latest)
-
-> **Release Metrics Note:** GitHub provides cumulative asset `download_count` values via its Releases API (`https://api.github.com/repos/Bashiku/KotOR-Borderless-Launcher/releases`) and badge services above. There is no built-in daily chart or country breakdown; **Insights → Traffic** tracks repository views and clones rather than release downloads.
-
----
-
 ## Installation
 
 1. Extract this archive into your game folder or into any folder you like. Keep these files together in the same folder:
